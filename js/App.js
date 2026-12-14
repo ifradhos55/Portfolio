@@ -613,7 +613,7 @@ window.Portfolio.App = function () {
                     <HighlightsCarousel items={HIGHLIGHTS} />
                 </section>
 
-                {/* Built to Ship — Apple/Samsung Bento Product Showcase */}
+                {/* Built to Ship: Apple/Samsung Bento Product Showcase */}
                 <section id="projects" className="bandDark">
                     <div className="container">
                         <div className="bandHeader reveal">
