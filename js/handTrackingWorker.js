@@ -14,9 +14,9 @@ self.onmessage = async ({ data }) => {
                 },
                 runningMode: 'VIDEO',
                 numHands: 1,
-                minHandDetectionConfidence: 0.6,
-                minHandPresenceConfidence: 0.6,
-                minTrackingConfidence: 0.5
+                minHandDetectionConfidence: 0.45,
+                minHandPresenceConfidence: 0.45,
+                minTrackingConfidence: 0.45
             };
             try {
                 landmarker = await HandLandmarker.createFromOptions(vision, options);
@@ -24,14 +24,15 @@ self.onmessage = async ({ data }) => {
                 options.baseOptions.delegate = 'CPU';
                 landmarker = await HandLandmarker.createFromOptions(vision, options);
             }
-            // Compile the inference kernels before reporting ready, so the first
-            // actual hand frame doesn't pay the one-time warmup cost.
-            const warmup = new OffscreenCanvas(640, 480);
-            warmup.getContext('2d').fillRect(0, 0, 640, 480);
-            landmarker.detectForVideo(warmup, 0);
+            // Lightweight 320x240 warmup matches our low-latency capture resolution.
+            if (typeof OffscreenCanvas !== 'undefined') {
+                const warmup = new OffscreenCanvas(320, 240);
+                warmup.getContext('2d').fillRect(0, 0, 320, 240);
+                landmarker.detectForVideo(warmup, 0);
+            }
             self.postMessage({ type: 'ready' });
         } catch (error) {
-            self.postMessage({ type: 'error', message: error.message });
+            self.postMessage({ type: 'error', message: error?.message || 'Failed to load hand tracking model.' });
         }
         return;
     }
@@ -39,12 +40,16 @@ self.onmessage = async ({ data }) => {
     try {
         const result = landmarker.detectForVideo(data.frame, data.timestamp);
         self.postMessage({
-            type: 'result', timestamp: data.timestamp,
-            landmarks: result.landmarks[0], worldLandmarks: result.worldLandmarks[0]
+            type: 'result',
+            timestamp: data.timestamp,
+            landmarks: result.landmarks[0] || null,
+            worldLandmarks: result.worldLandmarks[0] || null
         });
     } catch (error) {
-        self.postMessage({ type: 'error', message: error.message });
+        self.postMessage({ type: 'error', message: error?.message || 'Hand tracking frame failed.' });
     } finally {
-        data.frame.close();
+        if (data.frame && typeof data.frame.close === 'function') {
+            data.frame.close();
+        }
     }
 };

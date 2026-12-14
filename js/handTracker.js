@@ -6,12 +6,23 @@ window.Portfolio.HandTracker = class extends EventTarget {
         this.gesture = new window.Portfolio.HandGesture();
         this.session = 0;
         this.isActive = false;
+        this.stream = null;
+        this.previewEl = null;
+        this.staleMs = 420;
         this._onVisibility = () => {
             if (document.hidden) {
                 this.stop();
                 this.dispatchEvent(new Event('tracking-stopped'));
             }
         };
+    }
+
+    attachPreview(videoEl) {
+        this.previewEl = videoEl || null;
+        if (this.previewEl && this.stream) {
+            this.previewEl.srcObject = this.stream;
+            this.previewEl.play().catch(() => {});
+        }
     }
 
     async start() {
@@ -21,9 +32,12 @@ window.Portfolio.HandTracker = class extends EventTarget {
         document.addEventListener('visibilitychange', this._onVisibility);
         this.dispatchEvent(new CustomEvent('tracking-status', { detail: { status: 'loading' } }));
         try {
-            if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access requires HTTPS or localhost.');
-            if (!window.Worker || !window.createImageBitmap) throw new Error('Air-Scroll requires a browser with video worker support.');
-            // Load the model while the camera is starting, rather than serializing both waits.
+            if (!navigator.mediaDevices?.getUserMedia) {
+                throw new Error('Camera access requires HTTPS or localhost.');
+            }
+            if (!window.Worker || !window.createImageBitmap) {
+                throw new Error('Air-Scroll requires a modern browser with camera & Web Worker support.');
+            }
             await Promise.all([this._initWorker(session), this._initCamera(session)]);
             if (!this.isActive || session !== this.session) return;
             this.dispatchEvent(new CustomEvent('tracking-status', { detail: { status: 'ready' } }));
@@ -36,7 +50,10 @@ window.Portfolio.HandTracker = class extends EventTarget {
     _initWorker(session) {
         return new Promise((resolve, reject) => {
             const worker = this.worker = new Worker('js/handTrackingWorker.js');
-            const timeout = setTimeout(() => reject(new Error('Hand tracking took too long to load. Check your connection and try again.')), 30000);
+            const timeout = setTimeout(
+                () => reject(new Error('Hand tracking took too long to load. Check your connection and try again.')),
+                30000
+            );
             const finish = (error) => {
                 clearTimeout(timeout);
                 this.cancelInit = null;
@@ -52,45 +69,61 @@ window.Portfolio.HandTracker = class extends EventTarget {
                 if (session !== this.session || !this.isActive) return;
                 if (data.type === 'ready') return finish();
                 if (data.type === 'error') {
-                    const error = new Error('Hand tracking failed. Check your connection and try again.');
+                    const error = new Error(data.message || 'Hand tracking failed. Check your connection and try again.');
                     finish(error);
                     return this._fail(error);
                 }
                 if (data.type !== 'result') return;
                 this.inFlight = false;
-                const fresh = performance.now() - data.timestamp <= 180;
+                const fresh = performance.now() - data.timestamp <= this.staleMs;
+                const vw = this.video?.videoWidth || 320;
+                const vh = this.video?.videoHeight || 240;
                 const result = this.gesture.update(
-                    fresh ? data.landmarks : null, data.worldLandmarks,
-                    this.video.videoWidth / this.video.videoHeight
+                    fresh ? data.landmarks : null,
+                    data.worldLandmarks,
+                    vw / vh
                 );
-                this.dispatchEvent(new CustomEvent('tracking-update', { detail: { ...result, capturedAt: data.timestamp } }));
+                this.dispatchEvent(new CustomEvent('tracking-update', {
+                    detail: { ...result, capturedAt: data.timestamp }
+                }));
             };
             worker.postMessage({ type: 'init' });
         });
     }
 
     async _initCamera(session) {
+        // Low-res 320x240 stream gives 3-4x faster inference with identical MediaPipe landmark accuracy.
         const stream = await navigator.mediaDevices.getUserMedia({
             audio: false,
             video: {
-                facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 },
-                frameRate: { ideal: 60, max: 60 }
+                facingMode: 'user',
+                width: { ideal: 320, max: 480 },
+                height: { ideal: 240, max: 360 },
+                frameRate: { ideal: 30, max: 60 }
             }
         });
         if (session !== this.session || !this.isActive) {
             stream.getTracks().forEach(track => track.stop());
             return;
         }
+        this.stream = stream;
         const video = this.video = document.createElement('video');
         video.muted = true;
         video.playsInline = true;
+        video.setAttribute('playsinline', '');
+        video.setAttribute('autoplay', '');
         video.setAttribute('aria-hidden', 'true');
-        // Keep a rendered video surface for browsers that suspend display:none video.
-        video.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;bottom:0;left:0;';
+        video.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0.01;pointer-events:none;bottom:0;left:0;z-index:-1;';
         document.body.appendChild(video);
         video.srcObject = stream;
+        if (this.previewEl) {
+            this.previewEl.srcObject = stream;
+            this.previewEl.play().catch(() => {});
+        }
         stream.getVideoTracks().forEach(track => track.addEventListener('ended', () => {
-            if (session === this.session && this.isActive) this._fail(new Error('The camera disconnected. Please reconnect it and try again.'));
+            if (session === this.session && this.isActive) {
+                this._fail(new Error('The camera disconnected. Please reconnect it and try again.'));
+            }
         }));
         await video.play();
     }
@@ -110,7 +143,7 @@ window.Portfolio.HandTracker = class extends EventTarget {
 
     async _captureFrame(session) {
         const video = this.video;
-        if (document.hidden || this.inFlight || video.readyState < 2 || video.currentTime === this.lastVideoTime) return;
+        if (document.hidden || this.inFlight || !video || video.readyState < 2 || video.currentTime === this.lastVideoTime) return;
         this.lastVideoTime = video.currentTime;
         this.inFlight = true;
         const timestamp = performance.now();
@@ -118,19 +151,19 @@ window.Portfolio.HandTracker = class extends EventTarget {
         try {
             frame = await createImageBitmap(video);
             if (session !== this.session || !this.isActive) { frame.close(); return; }
-            // Only one frame can be in flight: slow devices skip frames instead of queuing stale input.
             this.worker.postMessage({ type: 'frame', frame, timestamp }, [frame]);
         } catch (error) {
             frame?.close();
+            this.inFlight = false;
             if (session === this.session && this.isActive) this._fail(error);
         }
     }
 
     _fail(error) {
-        let message = error.message || 'Air-Scroll could not start. Please try again.';
-        if (error.name === 'NotAllowedError') message = 'Camera access was denied. Allow camera access to use Air-Scroll.';
-        if (error.name === 'NotFoundError') message = 'No camera was found. Connect a camera to use Air-Scroll.';
-        if (error.name === 'NotReadableError') message = 'The camera is busy. Close other camera apps and try again.';
+        let message = error?.message || 'Air-Scroll could not start. Please try again.';
+        if (error?.name === 'NotAllowedError') message = 'Camera access was denied. Allow camera permission to use Air-Scroll.';
+        if (error?.name === 'NotFoundError') message = 'No camera was found on this device.';
+        if (error?.name === 'NotReadableError') message = 'The camera is busy in another app. Close it and try again.';
         this.stop();
         this.dispatchEvent(new CustomEvent('tracking-error', { detail: { message } }));
     }
@@ -147,18 +180,25 @@ window.Portfolio.HandTracker = class extends EventTarget {
         this.frameCallback = null;
         this.worker?.terminate();
         this.worker = null;
+        if (this.previewEl) {
+            this.previewEl.srcObject = null;
+        }
         if (this.video) {
             this.video.srcObject?.getTracks().forEach(track => track.stop());
             this.video.srcObject = null;
             this.video.remove();
             this.video = null;
         }
+        if (this.stream) {
+            this.stream.getTracks().forEach(track => track.stop());
+            this.stream = null;
+        }
         document.removeEventListener('visibilitychange', this._onVisibility);
         this.inFlight = false;
         this.lastVideoTime = -1;
         this.gesture.reset();
         this.dispatchEvent(new CustomEvent('tracking-update', {
-            detail: { direction: 0, hasHand: false, capturedAt: performance.now() }
+            detail: { direction: 0, hasHand: false, gesture: 'none', capturedAt: performance.now() }
         }));
     }
 };

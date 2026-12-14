@@ -197,3 +197,34 @@ test('hiding the tab stops the camera and reports that tracking stopped', async 
     c.listeners.get('visibilitychange')();
     assert.equal(stopped, true); assert.equal(c.stream.stopped, true);
 });
+
+test('relaxed thumb bend and moderate wrist tilt engage smoothly while smooth motion stays consistent across 60/120Hz', () => {
+    // Slightly bent natural thumb IP joint (~132 deg) tilted 35 deg
+    const relaxedUp = hand();
+    relaxedUp[4] = { x: 0.43, y: 0.30, z: 0 };
+    const tilted = transform(relaxedUp, 0.55);
+    assert.equal(engage(new HandGesture(), tilted), -1);
+    assert.equal(engage(new HandGesture(), transform(relaxedUp, Math.PI - 0.55)), 1);
+
+    // Smooth mode produces consistent frame-rate-independent travel across 60Hz & 120Hz and brakes to 0
+    const totals = [];
+    for (const hz of [60, 120]) {
+        const motion = new AirScrollMotion({ baseSpeed: 740, staleMs: 420, smooth: true });
+        let travel = 0;
+        for (let i = 0; i <= hz; i++) {
+            const now = i * 1000 / hz;
+            motion.update(1, now);
+            travel += motion.step(now);
+        }
+        totals.push(travel);
+        // Brake to 0 within 400ms
+        const stopAt = 1000;
+        motion.update(0, stopAt);
+        let finalStep = 1;
+        for (let t = 16; t <= 420; t += 16) {
+            finalStep = motion.step(stopAt + t);
+        }
+        assert.equal(finalStep, 0);
+    }
+    assert.ok(Math.abs(totals[0] - totals[1]) < 12, `60Hz (${totals[0]}) vs 120Hz (${totals[1]}) drifted`);
+});
