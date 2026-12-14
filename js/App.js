@@ -931,11 +931,11 @@ window.Portfolio.App = function () {
                                         <Icon kind="chevRight" size={15} />
                                     </a>
                                     <a href="assets/Documentations/deanslist/firstsemdeanslist.jpg" target="_blank" rel="noopener noreferrer" className="docRow">
-                                        <span>Dean's List Letter — Semester 1</span>
+                                        <span>Dean's List Letter: Semester 1</span>
                                         <Icon kind="chevRight" size={15} />
                                     </a>
                                     <a href="assets/Documentations/deanslist/secondsemdeanslist.jpg" target="_blank" rel="noopener noreferrer" className="docRow">
-                                        <span>Dean's List Letter — Semester 2</span>
+                                        <span>Dean's List Letter: Semester 2</span>
                                         <Icon kind="chevRight" size={15} />
                                     </a>
                                 </div>
